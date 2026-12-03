@@ -1,0 +1,69 @@
+name: Preparar instalador XR18
+on:
+  push:
+    branches: [main]
+    paths: ['releases/10.0.0/bundle.json']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: xr18-release-10
+  cancel-in-progress: false
+jobs:
+  preparar:
+    if: github.repository == 'emilsonvieira43-byte/monitor-som-xr18-releases'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Criar rascunho com manifesto e blockmap
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,base64,hashlib,urllib.request,urllib.error,urllib.parse
+          repo=os.environ['GITHUB_REPOSITORY']
+          api='https://api.github.com/repos/'+repo
+          token=os.environ['GH_TOKEN']
+          def request(url, data=None, method=None, content_type='application/json'):
+              headers={'Authorization':'Bearer '+token,'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'}
+              if data is not None:
+                  headers['Content-Type']=content_type
+                  if not isinstance(data,bytes):data=json.dumps(data).encode()
+              req=urllib.request.Request(url,data=data,headers=headers,method=method)
+              with urllib.request.urlopen(req,timeout=60) as r:
+                  return json.load(r)
+          file=request(api+'/contents/releases/10.0.0/bundle.json?ref='+os.environ['GITHUB_SHA'])
+          bundle=json.loads(base64.b64decode(file['content'],validate=False))
+          assert bundle['version']=='10.0.0'
+          assert bundle['installer_name']=='Monitor-Som-XR18-Instalar-10.0.0.exe'
+          assert bundle['installer_size']==150729582
+          assert bundle['installer_sha256']=='ad387201db8e8bea8713e7e0870cde0a31467e293ec1981a3d7685f16d6d2309'
+          manifesto=bundle['latest_yml'].encode()
+          assert 'version: 10.0.0\n' in bundle['latest_yml']
+          assert 'size: 150729582' in bundle['latest_yml']
+          blockmap=base64.b64decode(bundle['blockmap_base64'],validate=True)
+          assert hashlib.sha256(blockmap).hexdigest()==bundle['blockmap_sha256']
+          assets={'latest.yml':manifesto,bundle['installer_name']+'.blockmap':blockmap}
+          body=bundle['notes']+'\n\nPreparação: anexe o instalador original Monitor-Som-XR18-Instalar-10.0.0.exe (150729582 bytes). Publique somente depois dos três arquivos anexados. SHA-256 do instalador: '+bundle['installer_sha256']
+          try:
+              release=request(api+'/releases/tags/v10.0.0')
+          except urllib.error.HTTPError as e:
+              if e.code!=404:raise
+              release=request(api+'/releases',{'tag_name':'v10.0.0','target_commitish':'main','name':'Monitor Som XR18 10.0.0','body':body,'draft':True,'prerelease':False},'POST')
+          if not release['draft']:
+              raise RuntimeError('A versão já está publicada; nada será sobrescrito.')
+          existing={a['name']:a for a in request(api+'/releases/'+str(release['id'])+'/assets?per_page=100')}
+          upload=release['upload_url'].split('{')[0]
+          assert upload.startswith('https://uploads.github.com/repos/'+repo+'/releases/')
+          for name,data in assets.items():
+              if name in existing:
+                  remote=request(api+'/releases/assets/'+str(existing[name]['id']))
+                  if remote['size']!=len(data):raise RuntimeError('Arquivo existente tem tamanho diferente: '+name)
+                  print('Arquivo já anexado, preservado: '+name)
+                  continue
+              request(upload+'?name='+urllib.parse.quote(name),data,'POST','application/octet-stream')
+              print('Anexado: '+name)
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as out:
+              out.write('## Rascunho preparado\n\n'+release['html_url']+'\n\nFalta anexar o instalador original de 150729582 bytes e publicar. Este fluxo nunca publica uma versão incompleta.\n')
+          print('Rascunho preparado; publicação final pendente do instalador.')
+          PY
