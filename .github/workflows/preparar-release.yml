@@ -49,7 +49,9 @@ jobs:
               release=request(api+'/releases/tags/v10.0.0')
           except urllib.error.HTTPError as e:
               if e.code!=404:raise
-              release=request(api+'/releases',{'tag_name':'v10.0.0','target_commitish':'main','name':'Monitor Som XR18 10.0.0','body':body,'draft':True,'prerelease':False},'POST')
+              matches=[r for r in request(api+'/releases?per_page=100') if r['tag_name']=='v10.0.0']
+              if len(matches)>1:raise RuntimeError('Existem rascunhos duplicados; revise antes de continuar.')
+              release=matches[0] if matches else request(api+'/releases',{'tag_name':'v10.0.0','target_commitish':'main','name':'Monitor Som XR18 10.0.0','body':body,'draft':True,'prerelease':False},'POST')
           if not release['draft']:
               raise RuntimeError('A versão já está publicada; nada será sobrescrito.')
           existing={a['name']:a for a in request(api+'/releases/'+str(release['id'])+'/assets?per_page=100')}
@@ -58,7 +60,7 @@ jobs:
           for name,data in assets.items():
               if name in existing:
                   remote=request(api+'/releases/assets/'+str(existing[name]['id']))
-                  if remote['size']!=len(data):raise RuntimeError('Arquivo existente tem tamanho diferente: '+name)
+                  if remote['size']!=len(data) or remote.get('digest')!='sha256:'+hashlib.sha256(data).hexdigest():raise RuntimeError('Arquivo existente diverge dos bytes originais: '+name)
                   print('Arquivo já anexado, preservado: '+name)
                   continue
               request(upload+'?name='+urllib.parse.quote(name),data,'POST','application/octet-stream')
