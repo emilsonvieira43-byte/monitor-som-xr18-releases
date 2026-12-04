@@ -1,0 +1,57 @@
+name: Publicar XR18 10.1 verificado
+on:
+  push:
+    branches: [main]
+    paths: ['releases/10.1.0/publicar.json']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: xr18-release-101
+  cancel-in-progress: false
+jobs:
+  publicar:
+    if: github.repository == 'emilsonvieira43-byte/monitor-som-xr18-releases'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Publicar somente os três arquivos originais completos
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,base64,hashlib,urllib.request
+          repo=os.environ['GITHUB_REPOSITORY']
+          api='https://api.github.com/repos/'+repo
+          def request(path,data=None,method=None):
+              headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'}
+              if data is not None:
+                  data=json.dumps(data).encode()
+                  headers['Content-Type']='application/json'
+              with urllib.request.urlopen(urllib.request.Request(api+path,data=data,headers=headers,method=method),timeout=60) as r:return json.load(r)
+          item=request('/contents/releases/10.1.0/bundle.json?ref='+os.environ['GITHUB_SHA'])
+          b=json.loads(base64.b64decode(item['content']))
+          assert b['version']=='10.1.0'
+          assert b['installer_name']=='Monitor-Som-XR18-Instalar-10.1.0.exe'
+          assert b['installer_size']==150731373
+          assert b['installer_sha256']=='b42d70662cd9b315551059243a18dac7c24667a16bce361e759872912627a34b'
+          assert b['latest_yml'].count(b['installer_sha512'])==2
+          matches=[r for r in request('/releases?per_page=100') if r['tag_name']=='v10.1.0']
+          if len(matches)!=1:raise RuntimeError('É necessário exatamente um lançamento 10.1.0.')
+          r=matches[0]
+          expected={
+              b['installer_name']:(b['installer_size'],b['installer_sha256']),
+              'latest.yml':(len(b['latest_yml'].encode()),hashlib.sha256(b['latest_yml'].encode()).hexdigest()),
+              b['installer_name']+'.blockmap':(len(base64.b64decode(b['blockmap_base64'])),b['blockmap_sha256'])
+          }
+          assets=request('/releases/'+str(r['id'])+'/assets?per_page=100')
+          if {a['name'] for a in assets}!=set(expected) or len(assets)!=3:raise RuntimeError('Anexe somente os três arquivos desta versão antes de publicar.')
+          for a in assets:
+              size,digest=expected[a['name']]
+              if a['state']!='uploaded' or a['size']!=size or a.get('digest')!='sha256:'+digest:raise RuntimeError('Arquivo incompleto ou diferente do original: '+a['name'])
+          if r['draft']:
+              r=request('/releases/'+str(r['id']),{'draft':False,'prerelease':False,'make_latest':'true','body':b['notes']},'PATCH')
+          if r['draft'] or r['prerelease'] or not r['published_at']:raise RuntimeError('Publicação não confirmada.')
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as out:out.write('## Versão 10.1.0 publicada\n\n'+r['html_url']+'\n\nInstalador, manifesto e blockmap conferidos por tamanho e SHA-256.\n')
+          print('Lançamento estável publicado e verificado.')
+          PY
